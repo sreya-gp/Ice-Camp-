@@ -16,8 +16,9 @@ const ui = {
   }
 };
 const routes = [
-  { name: "SURVIVAL TRAINING", duration: 300 },
-  { name: "FROZEN HAZARDS", duration: 240 }
+  { name: "SURVIVAL TRAINING", duration: 60 },
+  { name: "FROZEN HAZARDS", duration: 50 },
+  { name: "WHITEOUT APEX", duration: 45 }
 ];
 const hud = {
   route: document.querySelector("#route-label"),
@@ -57,7 +58,7 @@ const state = {
   feedbackUntil: 0,
   hazardWarning: "",
   weather: { wind: 0.5, snowfall: 1, temperatureOffset: 0, phase: 0 },
-  progress: { level1Completed: false, level2Completed: false }
+  progress: { level1Completed: false, level2Completed: false, level3Completed: false }
 };
 const player = { x: 640, y: 450, radius: 13, speed: 205, directionX: 0, directionY: 1, walkTime: 0, target: null, velocityX: 0, velocityY: 0, onIce: false };
 const campfire = { x: 640, y: 520, warmthRadius: 142, interactionRadius: 112, active: true };
@@ -99,8 +100,9 @@ supplies.forEach((item) => {
 const supplyTargets = { wood: 3, food: 2, medical: 1 };
 const supplyNames = { wood: "firewood", food: "rations", medical: "medical kit" };
 const levelData = [
-  { targets: { wood: 3, food: 2, medical: 1 }, safeSeconds: 45, coldLimit: 32, warmthRadius: 142, hazardMultiplier: 1, fireDecay: 0.18 },
-  { targets: { wood: 4, food: 3, medical: 2 }, safeSeconds: 60, coldLimit: 33, warmthRadius: 128, hazardMultiplier: 1.35, fireDecay: 0.26 }
+  { targets: { wood: 3, food: 2, medical: 1 }, safeSeconds: 12, coldLimit: 32.8, warmthRadius: 132, hazardMultiplier: 1.0, fireDecay: 0.32 },
+  { targets: { wood: 4, food: 3, medical: 2 }, safeSeconds: 14, coldLimit: 33.4, warmthRadius: 118, hazardMultiplier: 1.45, fireDecay: 0.45 },
+  { targets: { wood: 5, food: 3, medical: 2 }, safeSeconds: 16, coldLimit: 34.0, warmthRadius: 105, hazardMultiplier: 1.85, fireDecay: 0.58 }
 ];
 const tutorialSteps = [
   { title: "Move through camp.", copy: "Use WASD or the arrow keys. Click a point on the snow to move there automatically." },
@@ -136,7 +138,7 @@ function checkExpeditionProgress() {
   const targets = levelData[state.selectedLevel].targets;
   const suppliesSecured = Object.keys(targets).every((type) => state.foundSupplies[type] >= targets[type]);
   const nearMainFire = Math.hypot(player.x - campfire.x, player.y - campfire.y) <= campfire.warmthRadius;
-  const nearLevel2Heat = state.selectedLevel === 1 && heatSources.slice(1).some((source) =>
+  const nearLevel2Heat = state.selectedLevel >= 1 && heatSources.slice(1).some((source) =>
     source.active && Math.hypot(player.x - source.x, player.y - source.y) <= source.radius
   );
   const returnedToFire = nearMainFire || nearLevel2Heat;
@@ -175,17 +177,18 @@ function updateSurvivalClock(delta) {
     if (state.heatLevel === 0) campfire.active = false;
   }
   const fireDistance = Math.hypot(player.x - campfire.x, player.y - campfire.y);
-  const secondaryHeat = state.selectedLevel === 1 && heatSources.slice(1).some((source) =>
+  const secondaryHeat = state.selectedLevel >= 1 && heatSources.slice(1).some((source) =>
     source.active && Math.hypot(player.x - source.x, player.y - source.y) <= source.radius
   );
   state.nearHeatSource = (campfire.active && fireDistance <= campfire.warmthRadius) || secondaryHeat;
   if (state.nearHeatSource) {
-    const recovery = state.selectedLevel === 1 ? 0.095 : 0.075;
+    const recovery = state.selectedLevel >= 1 ? 0.095 : 0.075;
     state.bodyTemperature = Math.min(37, state.bodyTemperature + delta * recovery);
   } else {
-    const weatherLoss = state.selectedLevel === 1 ? state.weather.temperatureOffset : 0;
+    const weatherLoss = state.selectedLevel >= 1 ? state.weather.temperatureOffset : 0;
+    const hazardCold = state.inWind ? 0.28 : player.onIce ? 0.22 : 0.11;
     state.bodyTemperature = Math.max(25, state.bodyTemperature - delta * (
-      (state.inWind ? 0.12 : 0.045) * state.weather.wind + Math.abs(weatherLoss)
+      hazardCold * state.weather.wind + Math.abs(weatherLoss)
     ));
   }
   if (state.bodyTemperature >= 34.5 && state.nearHeatSource) {
@@ -196,17 +199,23 @@ function updateSurvivalClock(delta) {
   if (state.bodyTemperature < levelData[state.selectedLevel].coldLimit) {
     state.health = Math.max(0, state.health - delta * 0.9);
   }
-  if (state.inWind && state.selectedLevel >= 1) {
-    state.health = Math.max(0, state.health - delta * (0.65 * levelData[state.selectedLevel].hazardMultiplier));
+  if (state.inWind) {
+    state.health = Math.max(0, state.health - delta * (0.85 * levelData[state.selectedLevel].hazardMultiplier));
+  }
+  if (player.onIce) {
+    state.health = Math.max(0, state.health - delta * (0.45 * levelData[state.selectedLevel].hazardMultiplier));
   }
   if (state.health === 0 || state.bodyTemperature <= 25) {
     finishExpedition("lost", "The cold became too much before you could secure the camp.");
     return;
   }
   if (state.remainingTime === 0) {
-    finishExpedition("lost", state.selectedLevel === 1
-      ? "Frozen Hazards overwhelmed you before all objectives were secured."
-      : "The storm closed in before the camp was ready.");
+    const timeoutMessages = [
+      "The storm closed in before the camp was ready.",
+      "Frozen Hazards overwhelmed you before all objectives were secured.",
+      "Whiteout Apex overwhelmed you before the camp was secured."
+    ];
+    finishExpedition("lost", timeoutMessages[state.selectedLevel] || timeoutMessages[0]);
   }
 }
 
@@ -353,16 +362,21 @@ function updateWeather(delta) {
   if (state.screen !== "playing") return;
   state.weather.phase += delta;
   const cycle = (state.weather.phase % 90) / 90;
-  if (state.selectedLevel === 1) {
+  if (state.selectedLevel === 2) {
+    state.weather.wind = 0.65 + (Math.sin(cycle * Math.PI * 2) + 1) * 0.48;
+    state.weather.snowfall = 0.95 + (Math.cos(cycle * Math.PI * 2) + 1) * 0.55;
+  } else if (state.selectedLevel === 1) {
     state.weather.wind = 0.45 + (Math.sin(cycle * Math.PI * 2) + 1) * 0.38;
     state.weather.snowfall = 0.7 + (Math.cos(cycle * Math.PI * 2) + 1) * 0.45;
   } else {
     state.weather.wind = 0.35;
     state.weather.snowfall = 0.75;
   }
-  state.weather.temperatureOffset = state.selectedLevel === 1
-    ? -(state.weather.wind * 0.024 + state.weather.snowfall * 0.008)
-    : 0;
+  state.weather.temperatureOffset = state.selectedLevel === 2
+    ? -(state.weather.wind * 0.034 + state.weather.snowfall * 0.012)
+    : state.selectedLevel === 1
+      ? -(state.weather.wind * 0.024 + state.weather.snowfall * 0.008)
+      : 0;
 }
 
 function isInsideHazard(x, y, type) {
@@ -377,13 +391,6 @@ function isInsideHazard(x, y, type) {
 function updateDynamicHazards() {
   const multiplier = levelData[state.selectedLevel].hazardMultiplier;
   hazards.forEach((hazard, index) => {
-    if (state.selectedLevel === 0) {
-      hazard.x = hazard.baseX;
-      hazard.y = hazard.baseY;
-      hazard.radiusX = hazard.baseRadiusX;
-      hazard.radiusY = hazard.baseRadiusY;
-      return;
-    }
     if (hazard.type === "wind") {
       const drift = Math.sin(scene.time * (0.62 + index * 0.05) + index * 1.7) * 52 * multiplier;
       hazard.x = hazard.baseX + drift;
@@ -501,7 +508,7 @@ function drawCampfire() {
 }
 
 function drawHeatSources() {
-  if (state.selectedLevel !== 1) return;
+  if (state.selectedLevel < 1) return;
   heatSources.slice(1).forEach((source, index) => {
     const pulse = 1 + Math.sin(scene.time * 3 + index) * 0.08;
     const glow = context.createRadialGradient(source.x, source.y - 8, 4, source.x, source.y - 8, source.radius * pulse);
@@ -645,6 +652,12 @@ function updatePlayer(delta) {
   else player.velocityX = 0;
   if (canOccupy(player.x, nextY)) player.y = nextY;
   else player.velocityY = 0;
+  if (state.selectedLevel === 2 && !state.nearHeatSource) {
+    const gustX = player.x + Math.sin(scene.time * 1.4) * 28 * delta;
+    const gustY = player.y + Math.cos(scene.time * 1.1) * 14 * delta;
+    if (canOccupy(gustX, player.y)) player.x = gustX;
+    if (canOccupy(player.x, gustY)) player.y = gustY;
+  }
   player.walkTime += Math.hypot(player.velocityX, player.velocityY) * delta * 0.055;
   state.inWind = isInsideHazard(player.x, player.y, "wind");
 }
@@ -826,6 +839,7 @@ function finishExpedition(result, message) {
   if (result === "won") {
     if (state.selectedLevel === 0) state.progress.level1Completed = true;
     if (state.selectedLevel === 1) state.progress.level2Completed = true;
+    if (state.selectedLevel === 2) state.progress.level3Completed = true;
     saveProgress();
   }
   keys.clear();
@@ -902,10 +916,12 @@ function loadProgress() {
     if (saved && typeof saved === "object") {
       state.progress.level1Completed = Boolean(saved.level1Completed);
       state.progress.level2Completed = Boolean(saved.level2Completed);
+      state.progress.level3Completed = Boolean(saved.level3Completed);
     }
   } catch (error) {
     state.progress.level1Completed = false;
     state.progress.level2Completed = false;
+    state.progress.level3Completed = false;
   }
   updateLevelSelection();
 }
@@ -921,8 +937,12 @@ function saveProgress() {
 function updateLevelSelection() {
   document.querySelectorAll("[data-level]").forEach((button) => {
     const level = Number(button.dataset.level);
-    const unlocked = level === 0 || (level === 1 && state.progress.level1Completed);
-    const completed = level === 0 ? state.progress.level1Completed : state.progress.level2Completed;
+    const unlocked = level === 0 || (level === 1 && state.progress.level1Completed) || (level === 2 && state.progress.level2Completed);
+    const completed = level === 0
+      ? state.progress.level1Completed
+      : level === 1
+        ? state.progress.level2Completed
+        : state.progress.level3Completed;
     button.classList.toggle("is-locked", !unlocked);
     button.classList.toggle("is-completed", completed);
     button.setAttribute("aria-disabled", String(!unlocked));
@@ -961,6 +981,11 @@ document.querySelectorAll("[data-level]").forEach((button) => {
       state.feedbackUntil = scene.time + 3;
       return;
     }
+    if (level === 2 && !state.progress.level2Completed) {
+      state.feedback = "Complete Frozen Hazards to unlock Whiteout Apex.";
+      state.feedbackUntil = scene.time + 3;
+      return;
+    }
     state.selectedLevel = level;
     document.querySelectorAll("[data-level]").forEach((route) => {
       const selected = route === button;
@@ -975,6 +1000,11 @@ document.querySelector("#route-start").addEventListener("click", () => {
   if (state.selectedLevel === 1 && !state.progress.level1Completed) {
     showMenuScreen("levels");
     state.feedback = "Frozen Hazards is locked.";
+    return;
+  }
+  if (state.selectedLevel === 2 && !state.progress.level2Completed) {
+    showMenuScreen("levels");
+    state.feedback = "Whiteout Apex is locked.";
     return;
   }
   beginExpedition();
